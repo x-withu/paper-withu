@@ -50,6 +50,8 @@ jobs:
             --collect-data langcodes `
             --collect-data language_data `
             --collect-data openreview `
+            --collect-data stop_words `
+            --collect-data markdown_it `
             --collect-data tld `
             --collect-submodules paper_withu `
             --collect-submodules uvicorn `
