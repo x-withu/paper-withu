@@ -45,7 +45,12 @@ jobs:
             --name paper-withu-engine-x86_64-pc-windows-msvc `
             --distpath desktop/src-tauri/binaries `
             --collect-data certifi `
-            --collect-all acl_anthology `
+            --collect-data citeproc `
+            --collect-data acl_anthology `
+            --collect-data langcodes `
+            --collect-data language_data `
+            --collect-data openreview `
+            --collect-data tld `
             --collect-submodules paper_withu `
             --collect-submodules uvicorn `
             --collect-submodules anyio `
