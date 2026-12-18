@@ -179,7 +179,8 @@ class TestHttpUtils:
 
         upsert_dotenv_var("OPENREVIEW_TOKEN", "new_tok", path=env_file)
         assert env_file.read_text(encoding="utf-8") == "# comment\nOPENREVIEW_USERNAME=u\nOPENREVIEW_TOKEN=new_tok\n"
-        assert (env_file.stat().st_mode & 0o777) == 0o600
+        if os.name != "nt":
+            assert (env_file.stat().st_mode & 0o777) == 0o600
 
         upsert_dotenv_var("HF_TOKEN", "hf_1", path=env_file)
         assert env_file.read_text(encoding="utf-8").endswith("HF_TOKEN=hf_1\n")
