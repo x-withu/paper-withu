@@ -1,8 +1,12 @@
+<p align="center">
+  <img src="./.github/assets/logo.svg" alt="Paper WithU Logo" width="96"/>
+</p>
+
 <h1 align="center">Paper WithU</h1>
 
 <p align="center">
   <strong>
-    一款简约的顶会中稿论文一键批量下载工具
+    面向顶会论文订阅、追踪、筛选归纳与本地归档的轻量桌面客户端与 CLI，为你的 AI Agent 提供干净完整的论文语料
   </strong>
 </p>
 
@@ -21,12 +25,28 @@
 ## 软件特性
 
 - **多平台自动路由**：统一支持 OpenReview API v2、ACL Anthology、PMLR、CVF、ECVA、NeurIPS Proceedings 与 Hugging Face 归档镜像。
-- **按 Track 与等级精准筛选**：支持 `list-tracks` 秒查全部 Track，配合 `--track` 与 `--tier` 仅下载 Oral、Spotlight、Highlight 或获奖论文。
+- **Beszel 风格桌面客户端**：采用 Tauri v2 + React / Tailwind 轻量架构与本地 SQLite FTS5 索引，支持毫秒级全文筛选、按 Track 与等级过滤、方向订阅专题归集与实时 SSE 下载队列。
+- **面向 AI Agent 的标准语料导出**：一键将筛选后的论文集导出为自描述目录（`manifest.json`、`metadata.jsonl`、`papers.bib` 与按会议/等级硬链接整理的 `pdfs/`），可直接交接给任意 AI Agent 深度处理。
 - **一次认证长期复用**：内置 `auth-openreview` 命令完成 MFA 交互登录，自动缓存 7 天有效期的 `OPENREVIEW_TOKEN`。
 - **稳健的并发与断点续传**：内置 `tqdm` 进度条、`.part` 原子写入、`%PDF-` 头部校验与 429/5xx 自动重试，中断后直接续跑。
-- **结构化本地归档**：同步导出 `metadata.jsonl`、`manifest.json` 与按 Track / 等级分组的 `pdfs/` 目录。
 
-## 快速开始
+## 桌面客户端
+
+启动本地索引引擎与 Beszel 风格筛选归档界面（自动扫描 `./papers/` 已有归档）：
+
+```bash
+# 首次构建前端资源
+cd desktop && pnpm install && pnpm build && cd ..
+
+# 启动本地客户端界面（默认 http://127.0.0.1:7420）
+uv run paper-withu ui
+
+# 如已安装 Rust 工具链，直接以 Tauri v2 原生桌面窗口运行或打包
+cd desktop && pnpm tauri:dev
+cd desktop && pnpm tauri:build
+```
+
+## 命令行快速开始
 
 安装依赖：
 

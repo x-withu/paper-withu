@@ -143,6 +143,19 @@ def build_parser() -> argparse.ArgumentParser:
         default=False,
         help="Resolve OA/arXiv preprint PDFs by exact title when official PDF links are unavailable.",
     )
+
+    ui_parser = subparsers.add_parser(
+        "ui",
+        help="Start the local Paper WithU desktop engine and Beszel-style curation UI.",
+    )
+    ui_parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
+    ui_parser.add_argument("--port", type=int, default=7420, help="Bind port (default: 7420).")
+    ui_parser.add_argument(
+        "--library",
+        type=Path,
+        default=Path("papers"),
+        help="Local paper library root directory (default: papers).",
+    )
     return parser
 
 
@@ -154,6 +167,15 @@ def run_cli(argv: list[str] | None = None) -> int:
 
     if args.command == "list-sources":
         _print_sources()
+        return 0
+
+    if args.command == "ui":
+        import uvicorn
+
+        from .server import create_app
+
+        app = create_app(library_root=args.library)
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
         return 0
 
     try:
