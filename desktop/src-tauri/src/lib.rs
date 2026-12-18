@@ -97,6 +97,17 @@ fn wait_for_engine_ready(port: u16, timeout: Duration) {
 fn terminate_sidecar(state: &SidecarState) {
     if let Ok(mut guard) = state.0.lock() {
         if let Some(mut child) = guard.take() {
+            #[cfg(windows)]
+            {
+                let pid = child.id().to_string();
+                let mut killer = Command::new("taskkill");
+                killer
+                    .args(["/PID", &pid, "/T", "/F"])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .creation_flags(CREATE_NO_WINDOW);
+                let _ = killer.status();
+            }
             let _ = child.kill();
             let _ = child.wait();
         }
