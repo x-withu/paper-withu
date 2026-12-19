@@ -1,10 +1,10 @@
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
 import os
 import sys
 from collections import Counter
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .downloader import (
@@ -14,8 +14,8 @@ from .downloader import (
     list_conference_tracks,
 )
 from .filtering import filter_papers_by_tiers, parse_tiers, parse_tracks
-from .http_utils import load_dotenv
-from .registry import SOURCE_PRIORITY, parse_conference
+from .http_utils import DEFAULT_GLOBAL_ENV_FILE, load_dotenv
+from .registry import SOURCE_PRIORITY, VENUE_INFO, parse_conference
 from .sources.openreview import (
     DEFAULT_TOKEN_EXPIRES_IN,
     authenticate_openreview,
@@ -28,47 +28,89 @@ __all__ = [
     "run_cli",
 ]
 
+_MAIN_EPILOG = """\
+Examples:
+  paper-dl list-sources
+  paper-dl list-tracks "NeurIPS 26"
+  paper-dl inspect "JMLR 2025"
+  paper-dl download "ACL 2026" --output papers
+  paper-dl download "ICML 2026" --limit 5 --group-by-track
+  paper-dl download "NeurIPS 26" --all-tracks --tier top --group-by-decision
+  paper-dl download "OSDI 25" --output papers
+  paper-dl download "TPAMI 2025" --fallback-arxiv --metadata-only
+  paper-dl auth-openreview
+
+Authentication & optional env vars (read from env, ./.env, or ~/.config/paper-withu/.env):
+  OPENREVIEW_TOKEN                  Bearer token for OpenReview-hosted venues (NeurIPS/ICLR/COLM/TMLR PDFs).
+  OPENREVIEW_USERNAME / PASSWORD    Used by `auth-openreview` (supports MFA) to mint a 7-day token.
+  HF_TOKEN                          Optional Hugging Face token for higher rate limits on `hf` mirrors.
+  CROSSREF_MAILTO                   Optional email added to User-Agent for Crossref polite pool.
+
+Output layout:
+  <output>/<venue>_<year>/metadata.jsonl   One JSON object per paper (title, authors, track, decision, pdf_url, ...).
+  <output>/<venue>_<year>/manifest.json    Run summary, counts by track/decision, and filters.
+  <output>/<venue>_<year>/pdfs/            Downloaded PDFs (optional subdirs via --group-by-track/--group-by-decision).
+  <output>/<venue>_<year>/failed.jsonl     Written only when at least one PDF download fails.
+
+Exit codes:
+  0  Success (all targeted papers downloaded or skipped)
+  1  Configuration, authentication, routing, or filter error
+  2  Completed with one or more failed PDF downloads (see failed.jsonl)
+"""
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the command-line argument parser for paper-dl."""
     parser = argparse.ArgumentParser(
         prog="paper-dl",
-        description="Bulk-download accepted AI/ML conference papers and metadata.",
+        description="CLI bulk downloader for computer science conference and journal papers.",
+        epilog=_MAIN_EPILOG,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    subparsers = parser.add_subparsers(dest="command", required=True)
+    subparsers = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
 
     subparsers.add_parser(
         "list-sources",
-        help="Show supported conferences, routing priority, and credential status.",
+        help="List supported CS conferences/journals, routing order, and auth status.",
+        description="Display all supported CS venues grouped by type with routing chains and auth status.",
     )
 
     auth_parser = subparsers.add_parser(
         "auth-openreview",
-        help="Complete OpenReview login (with MFA) once and save OPENREVIEW_TOKEN into .env.",
+        help="Log in to OpenReview (supports MFA) and save OPENREVIEW_TOKEN.",
+        description=(
+            "Complete OpenReview API v2 login using OPENREVIEW_USERNAME and OPENREVIEW_PASSWORD, "
+            "then save OPENREVIEW_TOKEN into ./.env (if present) or ~/.config/paper-withu/.env."
+        ),
     )
     auth_parser.add_argument(
         "--expires-in",
         type=int,
         default=DEFAULT_TOKEN_EXPIRES_IN,
-        help=f"Token lifetime in seconds (60..{DEFAULT_TOKEN_EXPIRES_IN}, default: 7 days).",
+        help=f"Token lifetime in seconds, 60..{DEFAULT_TOKEN_EXPIRES_IN} (default: 7 days).",
     )
     auth_parser.add_argument(
         "--env-file",
         type=Path,
-        default=Path(".env"),
-        help="Target .env file path (default: .env).",
+        default=None,
+        help=f"Target .env path (default: ./.env if it exists, else {DEFAULT_GLOBAL_ENV_FILE}).",
     )
 
     tracks_parser = subparsers.add_parser(
         "list-tracks",
-        help="List all available tracks and paper counts for a conference.",
+        help="List available tracks/volumes and paper counts for a venue.",
+        description="Query available tracks or volumes for a CS conference/journal without downloading PDFs.",
     )
-    tracks_parser.add_argument("conference", help="Conference name and year, e.g. 'NeurIPS 26'.")
+    tracks_parser.add_argument(
+        "conference",
+        metavar="VENUE",
+        help="Venue and year (e.g. 'NeurIPS 26', 'ACL 2026', 'JMLR 2025', 'OSDI 25') or OpenReview venue id.",
+    )
     tracks_parser.add_argument(
         "--source",
         choices=("auto", *ALL_SOURCES),
         default="auto",
-        help="Force a specific source adapter instead of auto-routing.",
+        help="Force a specific source adapter instead of auto-routing (default: auto).",
     )
     tracks_parser.add_argument(
         "--pmlr-volume",
@@ -78,16 +120,38 @@ def build_parser() -> argparse.ArgumentParser:
 
     inspect_parser = subparsers.add_parser(
         "inspect",
-        help="Query paper counts, tracks, and resolved source without downloading PDFs.",
+        help="Show paper counts, tracks, decisions, and awards without downloading PDFs.",
+        description="Fetch metadata for a CS venue and print summary counts before downloading.",
     )
-    inspect_parser.add_argument("conference", help="Conference name and year, e.g. 'NeurIPS 26'.")
+    inspect_parser.add_argument(
+        "conference",
+        metavar="VENUE",
+        help="Venue and year (e.g. 'NeurIPS 26', 'JMLR 2025', 'PVLDB 2025') or OpenReview venue id.",
+    )
     _add_source_flags(inspect_parser)
 
     dl_parser = subparsers.add_parser(
         "download",
-        help="Download metadata and accepted paper PDFs for a conference.",
+        help="Download metadata and PDFs for a CS conference or journal.",
+        description=(
+            "Fetch metadata and bulk-download PDFs into <output>/<venue>_<year>/. "
+            "Use --metadata-only to export JSONL/manifest without PDFs, or --limit N for a quick test."
+        ),
+        epilog=(
+            "Examples:\n"
+            "  paper-dl download 'ACL 2026' --output papers\n"
+            "  paper-dl download 'NeurIPS 26' --all-tracks --tier top --group-by-track --group-by-decision\n"
+            "  paper-dl download 'IJCAI 2025' --limit 10\n"
+            "  paper-dl download 'USENIX Security 25' --concurrency 6\n"
+            "  paper-dl download 'TPAMI 2025' --fallback-arxiv\n"
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    dl_parser.add_argument("conference", help="Conference name and year, e.g. 'NeurIPS 26'.")
+    dl_parser.add_argument(
+        "conference",
+        metavar="VENUE",
+        help="Venue and year (e.g. 'NeurIPS 26', 'ICML 2026', 'JMLR 2025', 'OSDI 25') or OpenReview venue id.",
+    )
     _add_source_flags(dl_parser)
     dl_parser.add_argument(
         "--output",
@@ -105,7 +169,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--limit",
         type=int,
         default=None,
-        help="Optional cap on the number of papers to download (useful for smoke tests).",
+        help="Cap the number of papers to export/download (useful for smoke tests).",
     )
     dl_parser.add_argument(
         "--resume",
@@ -117,44 +181,31 @@ def build_parser() -> argparse.ArgumentParser:
         "--metadata-only",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Export metadata.jsonl and manifest.json without downloading PDFs.",
+        help="Write metadata.jsonl and manifest.json without downloading PDFs (default: disabled).",
     )
     dl_parser.add_argument(
         "--include-supp",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Also download supplementary PDFs when exposed by the archive.",
+        help="Download supplementary PDFs when exposed by the archive (default: disabled).",
     )
     dl_parser.add_argument(
         "--group-by-track",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Organize downloaded PDFs into track subdirectories.",
+        help="Place PDFs under track/volume subdirectories (default: disabled).",
     )
     dl_parser.add_argument(
         "--group-by-decision",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Organize downloaded PDFs into decision subdirectories (e.g. oral/spotlight).",
+        help="Place PDFs under decision subdirectories, e.g. oral/spotlight (default: disabled).",
     )
     dl_parser.add_argument(
         "--fallback-arxiv",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Resolve OA/arXiv preprint PDFs by exact title when official PDF links are unavailable.",
-    )
-
-    ui_parser = subparsers.add_parser(
-        "ui",
-        help="Start the local Paper WithU desktop engine and Beszel-style curation UI.",
-    )
-    ui_parser.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1).")
-    ui_parser.add_argument("--port", type=int, default=7420, help="Bind port (default: 7420).")
-    ui_parser.add_argument(
-        "--library",
-        type=Path,
-        default=Path("papers"),
-        help="Local paper library root directory (default: papers).",
+        help="Resolve OA/arXiv preprints by exact title when direct PDF links are absent (default: disabled).",
     )
     return parser
 
@@ -169,20 +220,12 @@ def run_cli(argv: list[str] | None = None) -> int:
         _print_sources()
         return 0
 
-    if args.command == "ui":
-        import uvicorn
-
-        from .server import create_app
-
-        app = create_app(library_root=args.library)
-        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
-        return 0
-
     try:
         if args.command == "auth-openreview":
+            env_file = args.env_file or _default_env_file()
             env_path, expires_at = authenticate_openreview(
                 expires_in=args.expires_in,
-                env_path=args.env_file,
+                env_path=env_file,
             )
             exp_text = (
                 expires_at.astimezone().strftime("%Y-%m-%d %H:%M:%S %Z")
@@ -259,26 +302,33 @@ def run_cli(argv: list[str] | None = None) -> int:
         return 1
 
 
+def _default_env_file() -> Path:
+    local_env = Path.cwd() / ".env"
+    if local_env.is_file():
+        return local_env
+    return DEFAULT_GLOBAL_ENV_FILE
+
+
 def _add_source_flags(subparser: argparse.ArgumentParser) -> None:
     subparser.add_argument(
         "--source",
         choices=("auto", *ALL_SOURCES),
         default="auto",
-        help="Force a specific source adapter instead of auto-routing.",
+        help="Force a specific source adapter instead of auto-routing (default: auto).",
     )
     subparser.add_argument(
         "--all-tracks",
         action=argparse.BooleanOptionalAction,
         default=False,
-        help="Include additional tracks (e.g. Datasets/Position/Industry/Demos).",
+        help="Include additional tracks such as Datasets/Position/Demos (default: disabled).",
     )
     subparser.add_argument(
         "--track",
         action="append",
         default=None,
         help=(
-            "Filter by track name (comma-separated or repeatable; supports exact names or substrings "
-            "such as Evaluations_and_Datasets_Track, datasets, position, main, findings-emnlp)."
+            "Filter by track/volume name (comma-separated or repeatable; matches exact name first, "
+            "then substring, e.g. datasets, position, main, findings-emnlp, vol18)."
         ),
     )
     subparser.add_argument(
@@ -308,27 +358,46 @@ def _print_sources() -> None:
     if token:
         expires_at = get_token_expiration(token)
         if expires_at is None:
-            auth_status = "token configured"
+            or_status = "token configured"
         elif expires_at <= datetime.now(tz=timezone.utc):
-            auth_status = "token expired (run 'uv run paper-dl auth-openreview')"
+            or_status = "token expired (run 'paper-dl auth-openreview')"
         else:
             local_exp = expires_at.astimezone().strftime("%Y-%m-%d %H:%M %Z")
-            auth_status = f"token active until {local_exp}"
+            or_status = f"token active until {local_exp}"
     elif has_openreview_credentials():
-        auth_status = "username/password configured (run 'uv run paper-dl auth-openreview' to cache token)"
+        or_status = "username/password configured (run 'paper-dl auth-openreview' to cache token)"
     else:
-        auth_status = "not configured (set .env)"
-    print(f"OpenReview API v2 auth: {auth_status}")
-    print("\nSupported conference routing:")
+        or_status = "not configured (optional; needed for OpenReview/TMLR PDFs)"
+
+    hf_status = "configured" if os.environ.get("HF_TOKEN", "").strip() else "not set (optional)"
+    cr_status = "configured" if os.environ.get("CROSSREF_MAILTO", "").strip() else "not set (optional)"
+    print(f"OpenReview auth : {or_status}")
+    print(f"HF_TOKEN        : {hf_status}")
+    print(f"CROSSREF_MAILTO : {cr_status}")
+    print("\nSupported CS venues (conferences & journals):")
     for venue in sorted(SOURCE_PRIORITY):
+        kind, area = VENUE_INFO.get(venue, ("conf", "CS"))
         chain = " -> ".join(SOURCE_PRIORITY[venue])
-        print(f"  {venue:<10} {chain}")
+        auth_note = _venue_auth_note(venue, SOURCE_PRIORITY[venue])
+        print(f"  {venue:<15} {kind:<13} {area:<20} {chain:<34} {auth_note}")
+
+
+def _venue_auth_note(venue: str, chain: tuple[str, ...]) -> str:
+    if venue == "tmlr":
+        return "[OpenReview auth or --fallback-arxiv]"
+    if chain == ("crossref",):
+        return "[OA PDF if exposed, else --fallback-arxiv]"
+    if chain == ("catalog",):
+        return "[metadata; --fallback-arxiv for PDFs]"
+    if "openreview" in chain and chain[0] == "openreview":
+        return "[OpenReview auth recommended]"
+    return ""
 
 
 def _print_tracks(venue: str, year: int, resolved_source: str, tracks: list) -> None:
-    print(f"Conference : {venue.upper()} {year}")
-    print(f"Source     : {resolved_source}")
-    print("Tracks     :")
+    print(f"Venue  : {venue.upper()} {year}")
+    print(f"Source : {resolved_source}")
+    print("Tracks :")
     width = max((len(t.name) for t in tracks), default=10)
     for item in tracks:
         detail = f"  ({item.detail})" if item.detail else ""
@@ -346,16 +415,20 @@ def _print_inspect(
     all_papers: list | None = None,
 ) -> None:
     direct_pdfs = sum(1 for p in papers if p.pdf_url)
+    resolvable_pdfs = sum(1 for p in papers if not p.pdf_url and p.extra.get("resolve_url"))
     track_counts = Counter(p.track for p in papers)
     decision_counts = Counter(p.decision for p in papers)
     award_counts = Counter(a for p in papers for a in p.awards)
-    print(f"Conference : {venue.upper()} {year}")
+    print(f"Venue      : {venue.upper()} {year}")
     print(f"Source     : {resolved_source}")
+    pdf_info = f"direct PDFs: {direct_pdfs}"
+    if resolvable_pdfs:
+        pdf_info += f", resolvable pages: {resolvable_pdfs}"
     if tiers:
         total_str = f" / {total_before_filter}" if total_before_filter is not None else ""
-        print(f"Papers     : {len(papers)}{total_str} (tiers: {', '.join(tiers)}; direct PDF URLs: {direct_pdfs})")
+        print(f"Papers     : {len(papers)}{total_str} (tiers: {', '.join(tiers)}; {pdf_info})")
     else:
-        print(f"Papers     : {len(papers)} (direct PDF URLs: {direct_pdfs})")
+        print(f"Papers     : {len(papers)} ({pdf_info})")
     print(f"Tracks     : {dict(track_counts.most_common(8))}")
     print(f"Decisions  : {dict(decision_counts.most_common(8))}")
     if award_counts:

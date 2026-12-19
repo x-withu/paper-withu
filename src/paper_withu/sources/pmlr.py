@@ -25,6 +25,11 @@ PMLR_VENUE_PATTERNS: dict[str, tuple[str, ...]] = {
     "corl": ("corl", "conference on robot learning"),
     "alt": ("alt", "algorithmic learning theory"),
     "acml": ("acml", "asian conference on machine learning"),
+    "midl": ("midl", "medical imaging with deep learning"),
+    "chil": ("chil", "conference on health, inference, and learning"),
+    "l4dc": ("l4dc", "learning for dynamics and control"),
+    "cpal": ("cpal", "conference on parsimony and learning"),
+    "automl": ("automl", "automated machine learning"),
 }
 
 _VOL_HREF_RE = re.compile(r"^v\d+$")

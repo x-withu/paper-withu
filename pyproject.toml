@@ -1,7 +1,7 @@
 [project]
 name = "paper-withu"
-version = "0.2.0"
-description = "One-command bulk downloader for accepted AI/ML conference papers across official archives and APIs."
+version = "1.0.0"
+description = "Bulk CLI downloader for computer science conference and journal papers."
 readme = "README.md"
 authors = [
     { name = "Vincent", email = "explorer-dong@foxmail.com" }
@@ -10,12 +10,10 @@ requires-python = ">=3.12"
 dependencies = [
     "acl-anthology>=1.3.5",
     "beautifulsoup4>=4.15.0",
-    "fastapi>=0.115.0",
     "httpx>=0.29.0",
     "lxml>=6.2.1",
     "openreview-py>=2.11.0",
     "tqdm>=4.70.2",
-    "uvicorn>=0.34.0",
 ]
 
 [project.scripts]

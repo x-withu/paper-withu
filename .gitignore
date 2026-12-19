@@ -14,10 +14,3 @@ wheels/
 papers/
 *.part
 .pytest_cache/
-
-# Desktop UI & Tauri build artifacts
-desktop/node_modules/
-desktop/dist/
-desktop/*.tsbuildinfo
-desktop/src-tauri/target/
-desktop/src-tauri/binaries/

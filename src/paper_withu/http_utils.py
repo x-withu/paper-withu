@@ -10,6 +10,7 @@ import httpx
 
 __all__ = [
     "DEFAULT_USER_AGENT",
+    "DEFAULT_GLOBAL_ENV_FILE",
     "PDF_MAGIC_PREFIX",
     "load_dotenv",
     "upsert_dotenv_var",
@@ -22,15 +23,23 @@ __all__ = [
     "normalize_title",
 ]
 
-DEFAULT_USER_AGENT = "paper-withu/0.1.0 (+https://github.com/paper-withu)"
+DEFAULT_USER_AGENT = "paper-withu/1.0.0 (+https://github.com/x-withu/paper-withu)"
+DEFAULT_GLOBAL_ENV_FILE = Path.home() / ".config" / "paper-withu" / ".env"
 PDF_MAGIC_PREFIX = b"%PDF-"
 _RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 _NON_ALNUM_RE = re.compile(r"[^a-zA-Z0-9]+")
 
 
 def load_dotenv(path: Path | None = None) -> None:
-    """Load key=value pairs from a local .env file without overriding existing env vars."""
-    env_path = path or (Path.cwd() / ".env")
+    """Load key=value pairs from .env files without overriding existing env vars."""
+    if path is not None:
+        _load_single_dotenv(path)
+        return
+    _load_single_dotenv(Path.cwd() / ".env")
+    _load_single_dotenv(DEFAULT_GLOBAL_ENV_FILE)
+
+
+def _load_single_dotenv(env_path: Path) -> None:
     if not env_path.is_file():
         return
     for raw_line in env_path.read_text(encoding="utf-8").splitlines():

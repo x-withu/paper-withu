@@ -27,9 +27,13 @@ from .models import ConferenceQuery, DownloadFailure, DownloadSummary, PaperReco
 from .registry import OPENREVIEW_NATIVE_VENUES, resolve_source_order
 from .sources.acl_anthology import fetch_acl_papers, list_acl_tracks
 from .sources.catalog import fetch_catalog_papers, resolve_preprint_pdf_url
+from .sources.crossref import fetch_crossref_papers
+from .sources.cs_proceedings import fetch_cs_proceedings_papers, resolve_ndss_pdf_url
 from .sources.cvf import fetch_cvf_papers
 from .sources.ecva import fetch_ecva_papers
 from .sources.hf_mirror import fetch_hf_mirror_papers, hf_auth_headers
+from .sources.ijcai import fetch_ijcai_papers
+from .sources.jmlr import fetch_jmlr_papers
 from .sources.neurips_proc import fetch_neurips_proceedings_papers
 from .sources.openreview import (
     download_openreview_pdfs,
@@ -38,6 +42,7 @@ from .sources.openreview import (
     list_openreview_tracks,
 )
 from .sources.pmlr import fetch_pmlr_papers
+from .sources.usenix import fetch_usenix_papers, resolve_usenix_pdf_url
 
 __all__ = [
     "ALL_SOURCES",
@@ -53,6 +58,11 @@ ALL_SOURCES = (
     "cvf",
     "ecva",
     "neurips_proc",
+    "jmlr",
+    "ijcai",
+    "usenix",
+    "cs_proc",
+    "crossref",
     "hf",
     "catalog",
 )
@@ -226,7 +236,9 @@ def download_conference(
         _write_manifest(run_dir / "manifest.json", summary, papers)
         return summary
 
-    if resolved_source == "openreview":
+    if resolved_source == "openreview" or (
+        resolved_source == "jmlr" and query.venue == "tmlr" and has_openreview_credentials()
+    ):
         downloaded, skipped, missing_url, failures = download_openreview_pdfs(
             papers,
             pdf_dir,
@@ -240,8 +252,25 @@ def download_conference(
         summary.failed = len(failures)
         summary.failures = failures
     else:
-        direct_count = sum(1 for p in papers if p.pdf_url)
-        if direct_count == 0 and not fallback_arxiv:
+        if resolved_source == "jmlr" and query.venue == "tmlr":
+            if not fallback_arxiv:
+                summary.missing_url = len(papers)
+                summary.elapsed_seconds = time.monotonic() - started
+                _write_manifest(run_dir / "manifest.json", summary, papers)
+                raise RuntimeError(
+                    f"Saved {len(papers)} metadata records to {run_dir / 'metadata.jsonl'}, "
+                    "but TMLR PDFs are hosted on OpenReview. Configure OPENREVIEW_TOKEN (or "
+                    "OPENREVIEW_USERNAME + OPENREVIEW_PASSWORD) and run 'paper-dl auth-openreview', "
+                    "or re-run with --fallback-arxiv to resolve OA/arXiv preprints."
+                )
+            for paper in papers:
+                if paper.pdf_url and "openreview.net" in paper.pdf_url:
+                    paper.pdf_url = None
+
+        direct_or_resolvable = sum(
+            1 for p in papers if p.pdf_url or p.extra.get("resolve_url")
+        )
+        if direct_or_resolvable == 0 and not fallback_arxiv:
             summary.missing_url = len(papers)
             summary.elapsed_seconds = time.monotonic() - started
             _write_manifest(run_dir / "manifest.json", summary, papers)
@@ -273,7 +302,7 @@ def download_conference(
                 headers=extra_headers,
             )
         )
-        if fallback_arxiv:
+        if fallback_arxiv or any(p.extra.get("resolve_url") for p in papers):
             _write_metadata_jsonl(run_dir / "metadata.jsonl", papers)
         summary.downloaded = downloaded
         summary.skipped = skipped
@@ -369,6 +398,16 @@ def _fetch_from_source(
         return fetch_ecva_papers(query.venue, query.year)
     if source == "neurips_proc":
         return fetch_neurips_proceedings_papers(query.venue, query.year, all_tracks=all_tracks)
+    if source == "jmlr":
+        return fetch_jmlr_papers(query.venue, query.year)
+    if source == "ijcai":
+        return fetch_ijcai_papers(query.venue, query.year)
+    if source == "usenix":
+        return fetch_usenix_papers(query.venue, query.year)
+    if source == "cs_proc":
+        return fetch_cs_proceedings_papers(query.venue, query.year)
+    if source == "crossref":
+        return fetch_crossref_papers(query.venue, query.year)
     if source == "hf":
         return fetch_hf_mirror_papers(query.venue, query.year)
     if source == "catalog":
@@ -400,6 +439,35 @@ async def _download_http_corpus(
         max_connections=max(16, concurrency * 2),
         headers=headers,
     ) as client:
+        page_resolvable = [
+            p for p in papers if not p.pdf_url and p.extra.get("resolve_url")
+        ]
+        if page_resolvable:
+            resolve_sem = asyncio.Semaphore(min(concurrency, 6))
+            with tqdm(total=len(page_resolvable), desc="Resolving PDF URLs", unit="paper") as rbar:
+                async def _resolve_page(record: PaperRecord) -> None:
+                    async with resolve_sem:
+                        target = _resolve_target_path(
+                            pdf_dir,
+                            record,
+                            group_by_track=group_by_track,
+                            group_by_decision=group_by_decision,
+                        )
+                        if not (resume and is_valid_pdf(target)):
+                            kind = record.extra.get("resolve_kind")
+                            url = str(record.extra["resolve_url"])
+                            if kind == "usenix":
+                                resolved = await resolve_usenix_pdf_url(client, url)
+                            elif kind == "ndss":
+                                resolved = await resolve_ndss_pdf_url(client, url)
+                            else:
+                                resolved = None
+                            if resolved:
+                                record.pdf_url = resolved
+                    rbar.update(1)
+
+                await asyncio.gather(*(_resolve_page(p) for p in page_resolvable))
+
         if fallback_arxiv:
             unresolved = [p for p in papers if not p.pdf_url]
             if unresolved:

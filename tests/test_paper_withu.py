@@ -35,9 +35,19 @@ from paper_withu.http_utils import (
 from paper_withu.models import ConferenceQuery, PaperRecord
 from paper_withu.registry import parse_conference, resolve_source_order
 from paper_withu.sources.catalog import load_virtual_site_tier_map, resolve_preprint_pdf_url
+from paper_withu.sources.crossref import fetch_crossref_papers
+from paper_withu.sources.cs_proceedings import (
+    _parse_ndss_html,
+    _parse_popets_html,
+    _parse_pvldb_html,
+    _parse_rss_html,
+    resolve_ndss_pdf_url,
+)
 from paper_withu.sources.cvf import _parse_cvf_page
 from paper_withu.sources.ecva import _parse_ecva_html
 from paper_withu.sources.hf_mirror import _extract_next_link
+from paper_withu.sources.ijcai import _parse_ijcai_html
+from paper_withu.sources.jmlr import _find_jmlr_volumes, _parse_jmlr_volume_html, _parse_tmlr_html
 from paper_withu.sources.neurips_proc import _parse_neurips_proceedings_html
 from paper_withu.sources.openreview import (
     DEFAULT_TOKEN_EXPIRES_IN,
@@ -49,6 +59,7 @@ from paper_withu.sources.openreview import (
     list_openreview_tracks,
 )
 from paper_withu.sources.pmlr import _parse_pmlr_volume_html, find_pmlr_volume
+from paper_withu.sources.usenix import _parse_usenix_sessions_html, resolve_usenix_pdf_url
 
 VALID_PDF_BYTES = b"%PDF-1.7\n" + (b"0" * 2048) + b"\n%%EOF\n"
 
@@ -132,6 +143,15 @@ class TestRegistry:
         q3 = parse_conference("nips25")
         assert q3.venue == "neurips"
         assert q3.year == 2025
+
+        assert parse_conference("USENIX Security 25").venue == "usenixsecurity"
+        assert parse_conference("VLDB 2025").venue == "pvldb"
+        assert parse_conference("PETS 2025").venue == "popets"
+        assert parse_conference("JMLR 25").venue == "jmlr"
+        assert parse_conference("TMLR 2026").venue == "tmlr"
+        assert parse_conference("TPAMI 2025").venue == "tpami"
+        assert parse_conference("CL 2025").venue == "cl"
+        assert parse_conference("MIDL 2026").venue == "midl"
 
     def test_parse_explicit_openreview_venue_id(self) -> None:
         query = parse_conference("NeurIPS.cc/2026/Conference")
@@ -642,6 +662,282 @@ class TestDownloaderAndCli:
 
             with pytest.raises(RuntimeError, match="No papers matched tier filter"):
                 download_conference(query, output_dir=tmp_path, metadata_only=True, tiers="highlight")
+
+    def test_cli_removes_ui_subcommand_and_exposes_help(self, capsys: pytest.CaptureFixture[str]) -> None:
+        parser = build_parser()
+        help_text = parser.format_help()
+        assert "OpenReview" in help_text
+        assert "Exit codes:" in help_text
+        assert "ui" not in parser.format_usage()
+        with pytest.raises(SystemExit):
+            parser.parse_args(["ui"])
+        capsys.readouterr()
+
+    def test_tmlr_requires_openreview_auth_or_fallback(self, tmp_path: Path) -> None:
+        tmlr_papers = [
+            PaperRecord(
+                paper_id="abc123",
+                title="Sample TMLR Paper",
+                venue="tmlr",
+                year=2026,
+                source="jmlr",
+                track="journal",
+                decision="Accept",
+                pdf_url="https://openreview.net/pdf?id=abc123",
+                openreview_id="abc123",
+            )
+        ]
+        query = ConferenceQuery(venue="tmlr", year=2026, raw="TMLR 2026")
+        with (
+            patch("paper_withu.downloader.fetch_conference_papers", return_value=("jmlr", tmlr_papers)),
+            patch("paper_withu.downloader.has_openreview_credentials", return_value=False),
+        ):
+            with pytest.raises(RuntimeError, match="TMLR PDFs are hosted on OpenReview"):
+                download_conference(query, output_dir=tmp_path, metadata_only=False)
+            assert (tmp_path / "tmlr_2026" / "metadata.jsonl").is_file()
+
+        with (
+            patch("paper_withu.downloader.fetch_conference_papers", return_value=("jmlr", tmlr_papers)),
+            patch("paper_withu.downloader.has_openreview_credentials", return_value=True),
+            patch(
+                "paper_withu.downloader.download_openreview_pdfs",
+                return_value=(1, 0, 0, []),
+            ) as mock_or_dl,
+        ):
+            summary = download_conference(query, output_dir=tmp_path, metadata_only=False)
+            assert summary.downloaded == 1
+            mock_or_dl.assert_called_once()
+
+
+class TestExpandedCsAdapters:
+    def test_jmlr_and_tmlr_parsers(self) -> None:
+        jmlr_idx = """
+        <html><body>
+          <p><a href="v26">Volume 26</a> (January 2025 - Present)</p>
+          <p><a href="v25">Volume 25</a> (January 2024 - December 2024)</p>
+        </body></html>
+        """
+        assert _find_jmlr_volumes(jmlr_idx, 2025) == ["v26"]
+        assert _find_jmlr_volumes(jmlr_idx, 2026) == ["v26"]
+        assert _find_jmlr_volumes(jmlr_idx, 2024) == ["v25"]
+
+        jmlr_vol = """
+        <html><body>
+          <dl>
+            <dt>Paper 2025</dt>
+            <dd><b><i>Alice, Bob</i></b>; (1):1-20, 2025.
+            [<a href="/papers/v26/24-0001.html">abs</a>][<a href="/papers/volume26/24-0001/24-0001.pdf">pdf</a>]</dd>
+          </dl>
+          <dl>
+            <dt>Paper 2026</dt>
+            <dd><b><i>Carol</i></b>; (2):1-10, 2026.
+            [<a href="/papers/volume26/25-0002/25-0002.pdf">pdf</a>]</dd>
+          </dl>
+        </body></html>
+        """
+        papers_2025 = _parse_jmlr_volume_html(
+            jmlr_vol,
+            year=2025,
+            volume="v26",
+            base_url="https://www.jmlr.org/papers/v26/",
+        )
+        assert [p.title for p in papers_2025] == ["Paper 2025"]
+        assert papers_2025[0].authors == ["Alice", "Bob"]
+        assert papers_2025[0].pdf_url == "https://www.jmlr.org/papers/volume26/24-0001/24-0001.pdf"
+
+        tmlr_html = """
+        <html><body><ul>
+          <li class="item featured">
+            <h4><a class="paper-data-bs-title" href="https://openreview.net/pdf?id=or123"><b>Neural Proofs</b></a></h4>
+            <p><i>Alice, Bob</i>, March 2026 [<a href="https://openreview.net/forum?id=or123">openreview</a>]</p>
+          </li>
+          <li class="item nocertificate">
+            <h4><a class="paper-data-bs-title" href="https://openreview.net/pdf?id=or456"><b>Older Work</b></a></h4>
+            <p><i>Carol</i>, May 2025</p>
+          </li>
+        </ul></body></html>
+        """
+        tmlr_2026 = _parse_tmlr_html(tmlr_html, year=2026)
+        assert len(tmlr_2026) == 1
+        assert tmlr_2026[0].openreview_id == "or123"
+        assert tmlr_2026[0].awards == ["featured"]
+
+    def test_ijcai_parser(self) -> None:
+        html = """
+        <html><body>
+          <h3>Main Track</h3>
+          <div class="paper_wrapper">
+            <a class="title" href="/proceedings/2025/1">Planning Fast</a>
+            <div class="authors"><a href="/a">Alice</a>, <a href="/b">Bob</a></div>
+            <div class="details">Pages 1-9 · <a href="https://doi.org/10.24963/ijcai.2025/1">doi:10.24963/ijcai.2025/1</a></div>
+            <a class="button" href="/proceedings/2025/0001.pdf">PDF</a>
+          </div>
+        </body></html>
+        """
+        papers = _parse_ijcai_html(html, year=2025, base_url="https://www.ijcai.org/proceedings/2025/")
+        assert len(papers) == 1
+        assert papers[0].track == "Main Track"
+        assert papers[0].pdf_url == "https://www.ijcai.org/proceedings/2025/0001.pdf"
+        assert papers[0].extra["doi"] == "10.24963/ijcai.2025/1"
+
+    def test_usenix_parser_and_pdf_resolver(self) -> None:
+        sessions = """
+        <html><body>
+          <article class="node-paper">
+            <h2><a href="/conference/osdi25/presentation/smith">Fast Kernel</a></h2>
+            <div class="field-name-field-paper-people-text">
+              <p>Alice Smith and Bob Jones, <em>MIT;</em> Carol Lee, <em>CMU</em><br/>
+              <strong><em>Awarded Best Paper!</em></strong></p>
+            </div>
+          </article>
+        </body></html>
+        """
+        papers = _parse_usenix_sessions_html(
+            sessions,
+            venue="osdi",
+            year=2025,
+            base_url="https://www.usenix.org/conference/osdi25/technical-sessions",
+        )
+        assert len(papers) == 1
+        assert papers[0].authors == ["Alice Smith", "Bob Jones", "Carol Lee"]
+        assert papers[0].awards == ["Awarded Best Paper"]
+        assert papers[0].extra["resolve_url"] == "https://www.usenix.org/conference/osdi25/presentation/smith"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert str(request.url) == "https://www.usenix.org/conference/osdi25/presentation/smith"
+            return httpx.Response(
+                200,
+                text='<head><meta name="citation_pdf_url" content="https://www.usenix.org/system/files/osdi25-smith.pdf"></head>',
+            )
+
+        async def _run() -> str | None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await resolve_usenix_pdf_url(client, "https://www.usenix.org/conference/osdi25/presentation/smith")
+
+        assert asyncio.run(_run()) == "https://www.usenix.org/system/files/osdi25-smith.pdf"
+
+    def test_cs_proceedings_parsers_and_ndss_resolver(self) -> None:
+        pvldb_html = (
+            '<script>data={"papers":[{"Author Names":"Alice and Bob","Paper ID":"vol18/FrontMatterVol18No1",'
+            '"Paper Title":"Front Matter","Abstract":""},{"Author Names":"Alice, Bob",'
+            '"Paper ID":"vol18/p1-alice","Paper Title":"Fast Joins","Abstract":"Great."}]}</script>'
+        )
+        pvldb = _parse_pvldb_html(pvldb_html, year=2025, volume=18)
+        assert len(pvldb) == 1
+        assert pvldb[0].pdf_url == "https://www.vldb.org/pvldb/vol18/p1-alice.pdf"
+
+        rss_html = (
+            '<table><tr><td><a href="p001.html">Dexterous Grasping</a><br/><i>Alice, Bob</i></td>'
+            '<td><a href="p001.pdf">PDF</a></td></tr></table>'
+        )
+        rss = _parse_rss_html(rss_html, year=2025, volume=21, base_url="https://www.roboticsproceedings.org/rss21/index.html")
+        assert len(rss) == 1
+        assert rss[0].pdf_url == "https://www.roboticsproceedings.org/rss21/p001.pdf"
+
+        popets_html = (
+            '<ul><li><b><a href="popets-2025-0001.pdf">Editors\' Introduction</a></b><i>Ed</i></li>'
+            '<li><b><a href="popets-2025-0002.php">Private Stats</a></b> [<a href="popets-2025-0002.pdf">PDF</a>]'
+            '<i>Alice (MIT), Bob (CMU)</i></li></ul>'
+        )
+        popets = _parse_popets_html(popets_html, year=2025, base_url="https://petsymposium.org/popets/2025/")
+        assert len(popets) == 1
+        assert popets[0].authors == ["Alice", "Bob"]
+
+        ndss_html = (
+            '<div class="pt-cv-content-item" data-pid="19983"><h2 class="pt-cv-title">'
+            '<a href="https://www.ndss-symposium.org/ndss-paper/foo/">Zero Trust</a></h2>'
+            '<div class="pt-cv-ctf-display_authors">Alice (MIT), Bob</div></div>'
+        )
+        ndss = _parse_ndss_html(ndss_html, year=2025, base_url="https://www.ndss-symposium.org/ndss2025/accepted-papers/")
+        assert len(ndss) == 1
+        assert ndss[0].paper_id == "ndss2025_19983"
+        assert ndss[0].extra["resolve_url"] == "https://www.ndss-symposium.org/ndss-paper/foo/"
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                200,
+                text='<a href="https://www.ndss-symposium.org/wp-content/uploads/2025-1-slides.pdf">Slides</a>'
+                '<a href="https://www.ndss-symposium.org/wp-content/uploads/2025-1-paper.pdf">Paper</a>',
+            )
+
+        async def _run() -> str | None:
+            async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+                return await resolve_ndss_pdf_url(client, "https://www.ndss-symposium.org/ndss-paper/foo/")
+
+        assert asyncio.run(_run()) == "https://www.ndss-symposium.org/wp-content/uploads/2025-1-paper.pdf"
+
+    def test_crossref_fetches_metadata_and_oa_pdf_links(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("CROSSREF_MAILTO", "test@example.com")
+        captured: dict = {}
+
+        class _FakeResponse:
+            status_code = 200
+
+            def raise_for_status(self) -> None:
+                return None
+
+            def json(self) -> dict:
+                return {
+                    "message": {
+                        "items": [
+                            {
+                                "title": ["Reasoning Models"],
+                                "DOI": "10.1613/jair.1.10000",
+                                "author": [{"given": "Alice", "family": "Smith"}],
+                                "volume": "82",
+                                "abstract": "<jats:p>Clean <b>abstract</b>.</jats:p>",
+                                "link": [
+                                    {
+                                        "URL": "https://jair.org/index.php/jair/article/download/10000/1",
+                                        "content-type": "application/pdf",
+                                    }
+                                ],
+                            }
+                        ]
+                    }
+                }
+
+        class _FakeSyncClient:
+            def __init__(self, **kwargs) -> None:
+                captured["headers"] = kwargs.get("headers")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args) -> None:
+                return None
+
+            def get(self, url: str, params: dict | None = None):
+                captured["url"] = url
+                captured["params"] = params
+                return _FakeResponse()
+
+        with patch("paper_withu.sources.crossref.build_sync_client", side_effect=_FakeSyncClient):
+            papers = fetch_crossref_papers("jair", 2025, rows=10, max_pages=1)
+
+        assert captured["url"] == "https://api.crossref.org/journals/1076-9757/works"
+        assert "mailto:test@example.com" in captured["headers"]["User-Agent"]
+        assert "type:journal-article" in captured["params"]["filter"]
+        assert len(papers) == 1
+        assert papers[0].authors == ["Alice Smith"]
+        assert papers[0].abstract == "Clean abstract."
+        assert papers[0].pdf_url == "https://jair.org/index.php/jair/article/download/10000/1"
+
+    def test_pmlr_matches_new_conferences(self) -> None:
+        html = """
+        <html><body><ul>
+          <li><a href="v315">Volume 315</a> Proceedings of MIDL 2026</li>
+          <li><a href="v333">Volume 333</a> Proceedings of CHIL 2026</li>
+          <li><a href="v331">Volume 331</a> Proceedings of L4DC 2026</li>
+          <li><a href="v328">Volume 328</a> Proceedings of CPAL 2026</li>
+          <li><a href="v293">Volume 293</a> Proceedings of AutoML 2025</li>
+        </ul></body></html>
+        """
+        assert find_pmlr_volume(html, "midl", 2026) == "v315"
+        assert find_pmlr_volume(html, "chil", 2026) == "v333"
+        assert find_pmlr_volume(html, "l4dc", 2026) == "v331"
+        assert find_pmlr_volume(html, "cpal", 2026) == "v328"
+        assert find_pmlr_volume(html, "automl", 2025) == "v293"
 
 
 def _make_jwt(exp: int) -> str:
