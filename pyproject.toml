@@ -17,8 +17,7 @@ dependencies = [
 ]
 
 [project.scripts]
-paper-dl = "paper_withu.cli:run_cli"
-paper-withu = "paper_withu.cli:run_cli"
+pw = "paper_withu.cli:run_cli"
 
 [build-system]
 requires = ["uv_build>=0.12.3,<0.13.0"]

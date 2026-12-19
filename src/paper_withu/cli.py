@@ -30,15 +30,15 @@ __all__ = [
 
 _MAIN_EPILOG = """\
 Examples:
-  paper-dl list-sources
-  paper-dl list-tracks "NeurIPS 26"
-  paper-dl inspect "JMLR 2025"
-  paper-dl download "ACL 2026" --output papers
-  paper-dl download "ICML 2026" --limit 5 --group-by-track
-  paper-dl download "NeurIPS 26" --all-tracks --tier top --group-by-decision
-  paper-dl download "OSDI 25" --output papers
-  paper-dl download "TPAMI 2025" --fallback-arxiv --metadata-only
-  paper-dl auth-openreview
+  pw list-sources
+  pw list-tracks "NeurIPS 26"
+  pw inspect "JMLR 2025"
+  pw download "ACL 2026" --output papers
+  pw download "ICML 2026" --limit 5 --group-by-track
+  pw download "NeurIPS 26" --all-tracks --tier top --group-by-decision
+  pw download "OSDI 25" --output papers
+  pw download "TPAMI 2025" --fallback-arxiv --metadata-only
+  pw auth-openreview
 
 Authentication & optional env vars (read from env, ./.env, or ~/.config/paper-withu/.env):
   OPENREVIEW_TOKEN                  Bearer token for OpenReview-hosted venues (NeurIPS/ICLR/COLM/TMLR PDFs).
@@ -60,9 +60,9 @@ Exit codes:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    """Build the command-line argument parser for paper-dl."""
+    """Build the command-line argument parser for pw."""
     parser = argparse.ArgumentParser(
-        prog="paper-dl",
+        prog="pw",
         description="CLI bulk downloader for computer science conference and journal papers.",
         epilog=_MAIN_EPILOG,
         formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -139,11 +139,11 @@ def build_parser() -> argparse.ArgumentParser:
         ),
         epilog=(
             "Examples:\n"
-            "  paper-dl download 'ACL 2026' --output papers\n"
-            "  paper-dl download 'NeurIPS 26' --all-tracks --tier top --group-by-track --group-by-decision\n"
-            "  paper-dl download 'IJCAI 2025' --limit 10\n"
-            "  paper-dl download 'USENIX Security 25' --concurrency 6\n"
-            "  paper-dl download 'TPAMI 2025' --fallback-arxiv\n"
+            "  pw download 'ACL 2026' --output papers\n"
+            "  pw download 'NeurIPS 26' --all-tracks --tier top --group-by-track --group-by-decision\n"
+            "  pw download 'IJCAI 2025' --limit 10\n"
+            "  pw download 'USENIX Security 25' --concurrency 6\n"
+            "  pw download 'TPAMI 2025' --fallback-arxiv\n"
         ),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
@@ -360,12 +360,12 @@ def _print_sources() -> None:
         if expires_at is None:
             or_status = "token configured"
         elif expires_at <= datetime.now(tz=timezone.utc):
-            or_status = "token expired (run 'paper-dl auth-openreview')"
+            or_status = "token expired (run 'pw auth-openreview')"
         else:
             local_exp = expires_at.astimezone().strftime("%Y-%m-%d %H:%M %Z")
             or_status = f"token active until {local_exp}"
     elif has_openreview_credentials():
-        or_status = "username/password configured (run 'paper-dl auth-openreview' to cache token)"
+        or_status = "username/password configured (run 'pw auth-openreview' to cache token)"
     else:
         or_status = "not configured (optional; needed for OpenReview/TMLR PDFs)"
 

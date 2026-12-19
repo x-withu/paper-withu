@@ -144,7 +144,7 @@ def create_openreview_client() -> openreview.api.OpenReviewClient:
             )
         if not (username and password):
             raise RuntimeError(
-                "OPENREVIEW_TOKEN has expired. Run 'paper-dl auth-openreview' to refresh it."
+                "OPENREVIEW_TOKEN has expired. Run 'pw auth-openreview' to refresh it."
             )
         print(
             "Notice: OPENREVIEW_TOKEN expired; falling back to username/password login.",

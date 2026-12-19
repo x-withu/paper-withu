@@ -260,7 +260,7 @@ def download_conference(
                 raise RuntimeError(
                     f"Saved {len(papers)} metadata records to {run_dir / 'metadata.jsonl'}, "
                     "but TMLR PDFs are hosted on OpenReview. Configure OPENREVIEW_TOKEN (or "
-                    "OPENREVIEW_USERNAME + OPENREVIEW_PASSWORD) and run 'paper-dl auth-openreview', "
+                    "OPENREVIEW_USERNAME + OPENREVIEW_PASSWORD) and run 'pw auth-openreview', "
                     "or re-run with --fallback-arxiv to resolve OA/arXiv preprints."
                 )
             for paper in papers:
